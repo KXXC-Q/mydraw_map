@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>硬件架构画布 · 动态端口/嵌套/导入导出</title>
+    <style>
+        :root {
+            --bg: #1a1a1e;
+            --surface: #242429;
+            --surface2: #2a2a30;
+            --text: #e0e0e0;
+            --text-secondary: #a0a0a8;
+            --border: #3a3a44;
+            --accent: #5b8def;
+            --accent-hover: #7aa5f5;
+            --danger: #e0556a;
+            --port-color: #6a6a78;
+            --port-hover: #5b8def;
+            --shadow: 0 4px 16px rgba(0,0,0,0.4);
+            --shadow-lg: 0 8px 32px rgba(0,0,0,0.55);
+            --radius: 10px;
+            --transition: 0.18s cubic-bezier(0.4,0,0.2,1);
+            --font: 'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif;
+        }
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{width:100vw;height:100vh;overflow:hidden;font-family:var(--font);background:var(--bg);user-select:none;-webkit-user-select:none}
+        .toolbar{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:100;display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:28px;padding:6px 10px;box-shadow:var(--shadow-lg);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);flex-wrap:wrap;justify-content:center}
+        .toolbar button{display:flex;align-items:center;gap:6px;padding:9px 16px;border-radius:22px;border:1px solid transparent;background:var(--surface2);color:var(--text);cursor:pointer;font-size:13px;font-family:var(--font);font-weight:500;transition:var(--transition);white-space:nowrap}
+        .toolbar button:hover{background:#353540;border-color:var(--border);color:#fff}
+        .toolbar button:active{transform:scale(0.96);transition:0.08s}
+        .toolbar button.danger{color:var(--danger)}
+        .toolbar button.danger:hover{background:#3d2228;border-color:#5a2d35;color:#f07080}
+        .toolbar .divider{width:1px;height:24px;background:var(--border);margin:0 4px;border-radius:1px}
+        .toolbar .zoom-badge{font-size:12px;color:var(--text-secondary);padding:0 8px;font-family:monospace;min-width:44px;text-align:center}
+        .toolbar .hint-text{font-size:11px;color:#6a6a78;padding:0 4px;display:flex;align-items:center;gap:4px}
+        .toolbar .hint-text kbd{display:inline-block;background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:2px 7px;font-size:10px;font-family:var(--font);color:#b0b0b8}
+        .viewport{position:fixed;top:0;left:0;width:100vw;height:100vh;overflow:hidden;cursor:grab;background:var(--bg);z-index:1}
+        .viewport.grabbing{cursor:grabbing}
+        .viewport.connecting{cursor:crosshair}
+        .viewport::before{content:'';position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:0;background-image:radial-gradient(circle,#3a3a46 1px,transparent 1px);background-size:28px 28px;opacity:0.7}
+        .canvas-container{position:absolute;top:0;left:0;width:8000px;height:8000px;transform-origin:0 0;z-index:1;pointer-events:none}
+        .canvas-container>*{pointer-events:auto}
+        .edges-svg{position:absolute;top:0;left:0;width:8000px;height:8000px;pointer-events:none;z-index:0}
+        .node{position:absolute;min-width:120px;min-height:70px;background:var(--surface);border:1.5px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);cursor:move;z-index:10;transition:box-shadow 0.2s,border-color 0.2s;display:flex;flex-direction:column}
+        .node:hover{box-shadow:var(--shadow-lg);border-color:#5a5a6a;z-index:20}
+        .node.selected{border-color:var(--accent)!important;box-shadow:0 0 0 3px rgba(91,141,239,0.22),var(--shadow-lg)!important;z-index:30!important}
+        .node.dragging{z-index:40!important;box-shadow:0 12px 40px rgba(0,0,0,0.6)!important;opacity:0.92;transition:opacity 0.08s}
+        .node .color-bar{position:absolute;left:0;top:12px;bottom:12px;width:4px;border-radius:0 3px 3px 0;pointer-events:none}
+        .node .node-content{flex:1;padding:14px 18px 14px 22px;display:flex;align-items:flex-start;min-height:60px}
+        .node .node-text{font-size:13.5px;line-height:1.5;color:var(--text);word-break:break-word;width:100%;cursor:text;user-select:text;-webkit-user-select:text}
+        .node .node-text:empty::before{content:'双击编辑...';color:#5a5a68;font-style:italic}
+        .node .node-text:focus{outline:none;caret-color:var(--accent)}
+        .node textarea.node-editor{position:absolute;top:10px;left:18px;right:14px;bottom:10px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);font-family:var(--font);font-size:13.5px;line-height:1.5;padding:10px 12px;resize:none;z-index:5;outline:none;box-shadow:0 0 0 4px rgba(91,141,239,0.1)}
+        .resize-handle{position:absolute;right:0;bottom:0;width:14px;height:14px;background:transparent;cursor:nwse-resize;z-index:8;border-radius:0 0 var(--radius) 0}
+        .resize-handle::after{content:'';position:absolute;right:2px;bottom:2px;width:8px;height:8px;border-right:2px solid #7a7a8e;border-bottom:2px solid #7a7a8e;opacity:0.7}
+        .resize-handle:hover::after{border-color:var(--accent);opacity:1}
+        .port{position:absolute;width:13px;height:13px;border-radius:50%;background:var(--port-color);border:2px solid var(--surface);cursor:crosshair;z-index:8;transition:all 0.2s;box-shadow:0 0 0 0px rgba(91,141,239,0)}
+        .port:hover{background:var(--port-hover);border-color:#fff;transform:scale(1.45);box-shadow:0 0 0 5px rgba(91,141,239,0.25);z-index:9}
+        .port:active{transform:scale(1.7);box-shadow:0 0 0 8px rgba(91,141,239,0.35)}
+        .context-menu{position:fixed;z-index:200;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px 0;min-width:170px;box-shadow:var(--shadow-lg);display:none;animation:menu-in 0.15s ease-out}
+        @keyframes menu-in{from{opacity:0;transform:scale(0.92) translateY(-6px)}to{opacity:1;transform:scale(1) translateY(0)}}
+        .context-menu .menu-item{padding:10px 18px;cursor:pointer;font-size:13px;color:var(--text);transition:background 0.12s;display:flex;align-items:center;gap:8px;font-family:var(--font)}
+        .context-menu .menu-item:hover{background:#353545;color:#fff}
+        .context-menu .menu-item.danger{color:var(--danger)}
+        .context-menu .menu-item.danger:hover{background:#3d2228}
+        .context-menu .menu-divider{height:1px;background:var(--border);margin:4px 10px}
+        .port-tooltip{position:fixed;z-index:300;background:#2a2a30;color:#e0e0e0;padding:6px 12px;border-radius:6px;font-size:12px;pointer-events:none;display:none;white-space:nowrap;box-shadow:var(--shadow-lg)}
+    </style>
+</head>
+<body>
+    <div class="toolbar" id="toolbar">
+        <button id="btn-add-node">＋ 添加节点</button>
+        <span class="divider"></span>
+        <button id="btn-delete" class="danger">🗑 删除</button>
+        <span class="divider"></span>
+        <button id="btn-export" title="导出为JSON文件">📤 导出</button>
+        <button id="btn-import" title="从JSON文件导入">📥 导入</button>
+        <span class="divider"></span>
+        <button id="btn-fit">⊞ 适应</button>
+        <button id="btn-reset-zoom">100%</button>
+        <span class="zoom-badge" id="zoom-badge">100%</span>
+        <span class="divider"></span>
+        <span class="hint-text">右键<kbd>画布</kbd>添加 · <kbd>Ctrl+C/V</kbd>复制 · 拖拽端口连线</span>
+        <input type="file" id="import-file-input" accept=".json" style="display:none">
+    </div>
+
+    <div class="context-menu" id="context-menu">
+        <div class="menu-item" data-action="add-node">＋ 在此添加节点</div>
+        <div class="menu-divider"></div>
+        <div class="menu-item" data-action="add-port-top">📌 添加上端口</div>
+        <div class="menu-item" data-action="add-port-bottom">📌 添加下端口</div>
+        <div class="menu-item" data-action="add-port-left">📌 添加左端口</div>
+        <div class="menu-item" data-action="add-port-right">📌 添加右端口</div>
+        <div class="menu-divider"></div>
+        <div class="menu-item" data-action="create-child">📁 创建子节点</div>
+        <div class="menu-item" data-action="detach-parent">🔗 脱离父节点</div>
+        <div class="menu-divider"></div>
+        <div class="menu-item danger" data-action="delete-selected">🗑 删除选中</div>
+        <div class="menu-item" data-action="fit-view">⊞ 适应画面</div>
+    </div>
+
+    <div class="context-menu" id="port-context-menu">
+        <div class="menu-item" data-action="edit-port-note">✏️ 编辑备注</div>
+        <div class="menu-item danger" data-action="delete-port">🗑 删除端口</div>
+    </div>
+
+    <div class="port-tooltip" id="port-tooltip"></div>
+
+    <div class="viewport" id="viewport">
+        <div class="canvas-container" id="canvas-container">
+            <svg class="edges-svg" id="edges-svg">
+                <defs>
+                    <marker id="arrowhead" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#8a8a9a"/></marker>
+                    <marker id="arrowhead-selected" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#5b8def"/></marker>
+                </defs>
+                <g id="edges-group"></g>
+                <g id="temp-edge-group"></g>
+            </svg>
+        </div>
+    </div>
+
+    <script>
+        (function() {
+            const viewport = document.getElementById('viewport');
+            const canvasContainer = document.getElementById('canvas-container');
+            const edgesGroup = document.getElementById('edges-group');
+            const tempEdgeGroup = document.getElementById('temp-edge-group');
+            const zoomBadge = document.getElementById('zoom-badge');
+            const contextMenu = document.getElementById('context-menu');
+            const portContextMenu = document.getElementById('port-context-menu');
+            const portTooltip = document.getElementById('port-tooltip');
+            const importFileInput = document.getElementById('import-file-input');
+
+            const NODE_COLORS = ['#5b8def','#6ecfa8','#f0a855','#e0556a','#a07cd8','#5cc9c9','#e891b4','#7eb8da','#c9a05c','#8cbf6e'];
+            let nodes = [];
+            let edges = [];
+            let viewTransform = { tx:0, ty:0, scale:1 };
+            let selectedNodeId = null;
+            let selectedEdgeId = null;
+            let nodeZCounter = 10;
+            let edgeIdCounter = 0;
+            let nodeIdCounter = 0;
+            let portIdCounter = 0;
+            let interactionState = 'idle';
+            let dragData = null;
+            let connectData = null;
+            let panStart = null;
+            let resizeData = null;
+            let mousePos = { x:0, y:0 };
+            let clipboard = null;
+
+            function generateNodeId() { return 'node-' + (++nodeIdCounter) + '-' + Date.now(); }
+            function generateEdgeId() { return 'edge-' + (++edgeIdCounter) + '-' + Date.now(); }
+            function generatePortId() { return 'port-' + (++portIdCounter); }
+
+            function screenToCanvas(sx,sy) {
+                const rect = viewport.getBoundingClientRect();
+                return { x: (sx - rect.left - viewTransform.tx) / viewTransform.scale, y: (sy - rect.top - viewTransform.ty) / viewTransform.scale };
+            }
+            function clamp(v,min,max) { return Math.max(min,Math.min(max,v)); }
+
+            function getPortCanvasPos(node, port) {
+                const { side, offset } = port;
+                const w = node.width, h = node.height;
+                let x = node.x, y = node.y;
+                if (side === 'top') { x += offset * w; }
+                else if (side === 'bottom') { x += offset * w; y += h; }
+                else if (side === 'left') { y += offset * h; }
+                else if (side === 'right') { x += w; y += offset * h; }
+                return { x, y };
+            }
+
+            function getPortDirection(side) {
+                return { top:{dx:0,dy:-1}, bottom:{dx:0,dy:1}, left:{dx:-1,dy:0}, right:{dx:1,dy:0} }[side];
+            }
+
+            function buildBezierPath(x1,y1,dir1,x2,y2,dir2) {
+                const dist = Math.max(Math.hypot(x2-x1,y2-y1),40);
+                const offset = Math.min(dist*0.4,180);
+                return `M ${x1} ${y1} C ${x1+dir1.dx*offset} ${y1+dir1.dy*offset}, ${x2+dir2.dx*offset} ${y2+dir2.dy*offset}, ${x2} ${y2}`;
+            }
+
+            function updateZoomBadge() { zoomBadge.textContent = Math.round(viewTransform.scale*100)+'%'; }
+            function applyViewTransform() {
+                canvasContainer.style.transform = `translate(${viewTransform.tx}px,${viewTransform.ty}px) scale(${viewTransform.scale})`;
+                updateZoomBadge();
+            }
+
+            function renderAllEdges() {
+                edgesGroup.innerHTML = '';
+                edges.forEach(edge => {
+                    const srcNode = nodes.find(n=>n.id===edge.sourceNodeId);
+                    const tgtNode = nodes.find(n=>n.id===edge.targetNodeId);
+                    if(!srcNode||!tgtNode) return;
+                    const srcPort = srcNode.ports.find(p=>p.id===edge.sourcePortId);
+                    const tgtPort = tgtNode.ports.find(p=>p.id===edge.targetPortId);
+                    if(!srcPort||!tgtPort) return;
+                    const sp = getPortCanvasPos(srcNode, srcPort);
+                    const tp = getPortCanvasPos(tgtNode, tgtPort);
+                    const sDir = getPortDirection(srcPort.side);
+                    const tDir = getPortDirection(tgtPort.side);
+                    const d = buildBezierPath(sp.x,sp.y,sDir,tp.x,tp.y,tDir);
+                    const isSel = edge.id===selectedEdgeId;
+
+                    const hit = document.createElementNS('http://www.w3.org/2000/svg','path');
+                    hit.setAttribute('d',d); hit.setAttribute('fill','none'); hit.setAttribute('stroke','transparent');
+                    hit.setAttribute('stroke-width','16'); hit.classList.add('edge-hit'); hit.dataset.edgeId=edge.id;
+                    hit.addEventListener('mousedown',(e)=>onEdgeMouseDown(e,edge.id));
+                    hit.addEventListener('contextmenu',(e)=>onEdgeContextMenu(e,edge.id));
+                    edgesGroup.appendChild(hit);
+
+                    const vis = document.createElementNS('http://www.w3.org/2000/svg','path');
+                    vis.setAttribute('d',d); vis.setAttribute('fill','none');
+                    vis.setAttribute('stroke',isSel?'#5b8def':'#7a7a8e');
+                    vis.setAttribute('stroke-width',isSel?'3':'2'); vis.setAttribute('stroke-linecap','round');
+                    vis.setAttribute('pointer-events','none'); vis.classList.add('edge-line');
+                    if(isSel) { vis.setAttribute('marker-end','url(#arrowhead-selected)'); vis.classList.add('selected'); }
+                    else vis.setAttribute('marker-end','url(#arrowhead)');
+                    edgesGroup.appendChild(vis);
+                });
+            }
+
+            function renderTempEdge() {
+                tempEdgeGroup.innerHTML = '';
+                if(!connectData) return;
+                const srcNode = nodes.find(n=>n.id===connectData.sourceNodeId);
+                if(!srcNode) return;
+                const srcPort = srcNode.ports.find(p=>p.id===connectData.sourcePortId);
+                if(!srcPort) return;
+                const sp = getPortCanvasPos(srcNode, srcPort);
+                const cp = screenToCanvas(mousePos.x, mousePos.y);
+                const sDir = getPortDirection(srcPort.side);
+                const tDir = { top:{dx:0,dy:1}, bottom:{dx:0,dy:-1}, left:{dx:1,dy:0}, right:{dx:-1,dy:0} }[srcPort.side];
+                const d = buildBezierPath(sp.x,sp.y,sDir,cp.x,cp.y,tDir);
+                const temp = document.createElementNS('http://www.w3.org/2000/svg','path');
+                temp.setAttribute('d',d); temp.setAttribute('fill','none'); temp.setAttribute('stroke','#5b8def');
+                temp.setAttribute('stroke-width','2.5'); temp.setAttribute('stroke-dasharray','10 6'); temp.classList.add('temp-line');
+                tempEdgeGroup.appendChild(temp);
+            }
+
+            function renderAllNodes() {
+                canvasContainer.querySelectorAll('.node').forEach(el=>el.remove());
+                [...nodes].sort((a,b)=>a.zIndex-b.zIndex).forEach(node=>{
+                    const el = createNodeElement(node);
+                    canvasContainer.appendChild(el);
+                });
+                renderAllEdges();
+            }
+
+            function createNodeElement(node) {
+                const el = document.createElement('div');
+                el.className = 'node'; el.dataset.nodeId = node.id;
+                el.style.left = node.x+'px'; el.style.top = node.y+'px';
+                el.style.width = node.width+'px'; el.style.minHeight = node.height+'px';
+                el.style.zIndex = node.zIndex;
+                if(node.id===selectedNodeId) el.classList.add('selected');
+                const colorBar = document.createElement('div'); colorBar.className='color-bar'; colorBar.style.backgroundColor=node.color; el.appendChild(colorBar);
+                const content = document.createElement('div'); content.className='node-content';
+                const textDiv = document.createElement('div'); textDiv.className='node-text'; textDiv.textContent=node.text||'';
+                textDiv.addEventListener('dblclick',(e)=>{ e.stopPropagation(); startInlineEdit(node,textDiv,el); });
+                content.appendChild(textDiv); el.appendChild(content);
+
+                node.ports.forEach(port => {
+                    const portEl = document.createElement('div');
+                    portEl.className = 'port';
+                    portEl.dataset.portId = port.id;
+                    portEl.dataset.nodeId = node.id;
+                    portEl.style.position = 'absolute';
+                    const side = port.side, offset = port.offset;
+                    if(side==='top') { portEl.style.top='-7px'; portEl.style.left=(offset*100)+'%'; portEl.style.transform='translate(-50%,0)'; }
+                    else if(side==='bottom') { portEl.style.bottom='-7px'; portEl.style.left=(offset*100)+'%'; portEl.style.transform='translate(-50%,0)'; }
+                    else if(side==='left') { portEl.style.left='-7px'; portEl.style.top=(offset*100)+'%'; portEl.style.transform='translate(0,-50%)'; }
+                    else if(side==='right') { portEl.style.right='-7px'; portEl.style.top=(offset*100)+'%'; portEl.style.transform='translate(0,-50%)'; }
+                    portEl.addEventListener('mousedown',(e)=>onPortMouseDown(e,node.id,port.id));
+                    portEl.addEventListener('mouseenter',(e)=>{ showPortTooltip(e,port); });
+                    portEl.addEventListener('mouseleave',hidePortTooltip);
+                    portEl.addEventListener('contextmenu',(e)=>{ e.preventDefault(); e.stopPropagation(); onPortContextMenu(e,node.id,port.id); });
+                    el.appendChild(portEl);
+                });
+
+                const handle = document.createElement('div'); handle.className='resize-handle';
+                handle.addEventListener('mousedown',(e)=>{ e.stopPropagation(); e.preventDefault(); startResize(e,node.id); });
+                el.appendChild(handle);
+
+                el.addEventListener('mousedown',(e)=>onNodeMouseDown(e,node.id));
+                el.addEventListener('contextmenu',(e)=>onNodeContextMenu(e,node.id));
+                el.addEventListener('dblclick',(e)=>{ if(!e.target.classList.contains('node-text')){ const td=el.querySelector('.node-text'); if(td) startInlineEdit(node,td,el); } });
+                return el;
+            }
+
+            function showPortTooltip(e, port) {
+                if(!port.note) return;
+                portTooltip.textContent = port.note;
+                portTooltip.style.display = 'block';
+                portTooltip.style.left = (e.clientX+12)+'px';
+                portTooltip.style.top = (e.clientY-30)+'px';
+            }
+            function hidePortTooltip() { portTooltip.style.display = 'none'; }
+
+            function updateSingleNodeDOM(node) {
+                const el = canvasContainer.querySelector(`.node[data-node-id="${node.id}"]`);
+                if(!el) return;
+                el.style.left = node.x+'px'; el.style.top = node.y+'px';
+                el.style.width = node.width+'px'; el.style.minHeight = node.height+'px';
+                el.style.zIndex = node.zIndex;
+                el.classList.toggle('selected', node.id===selectedNodeId);
+                const textDiv = el.querySelector('.node-text');
+                if(textDiv && textDiv.contentEditable!=='true') textDiv.textContent = node.text||'';
+                const portEls = el.querySelectorAll('.port');
+                portEls.forEach(pEl => {
+                    const pid = pEl.dataset.portId;
+                    const port = node.ports.find(p=>p.id===pid);
+                    if(!port) return;
+                    const side=port.side, offset=port.offset;
+                    if(side==='top'){ pEl.style.top='-7px'; pEl.style.left=(offset*100)+'%'; pEl.style.transform='translate(-50%,0)'; }
+                    else if(side==='bottom'){ pEl.style.bottom='-7px'; pEl.style.left=(offset*100)+'%'; pEl.style.transform='translate(-50%,0)'; }
+                    else if(side==='left'){ pEl.style.left='-7px'; pEl.style.top=(offset*100)+'%'; pEl.style.transform='translate(0,-50%)'; }
+                    else if(side==='right'){ pEl.style.right='-7px'; pEl.style.top=(offset*100)+'%'; pEl.style.transform='translate(0,-50%)'; }
+                });
+            }
+
+            function refreshEdgesForNode(nodeId) { renderAllEdges(); }
+
+            function fullRender() { renderAllNodes(); applyViewTransform(); }
+
+            function startInlineEdit(node, textDiv, nodeEl) {
+                if(textDiv.contentEditable==='true') return;
+                const original = node.text;
+                const ta = document.createElement('textarea'); ta.className='node-editor'; ta.value=node.text||'';
+                ta.style.minHeight = Math.max(node.height-24,50)+'px'; nodeEl.appendChild(ta); ta.focus(); ta.select();
+                const finish = (save) => {
+                    if(save) { node.text = ta.value.trim(); textDiv.textContent = node.text||''; }
+                    if(ta.parentNode) ta.remove(); textDiv.contentEditable='false'; nodeEl.style.pointerEvents='';
+                };
+                ta.addEventListener('blur',()=>finish(true));
+                ta.addEventListener('keydown',(e)=>{ if(e.key==='Escape'){ node.text=original; textDiv.textContent=original||''; finish(false); } if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); finish(true); } });
+                ta.addEventListener('mousedown',e=>e.stopPropagation());
+                ta.addEventListener('dblclick',e=>e.stopPropagation());
+            }
+
+            function selectNode(nodeId) {
+                if(selectedNodeId===nodeId) return;
+                if(selectedNodeId) { const old=canvasContainer.querySelector(`.node[data-node-id="${selectedNodeId}"]`); if(old) old.classList.remove('selected'); }
+                selectedNodeId = nodeId; selectedEdgeId = null;
+                if(nodeId) {
+                    const el=canvasContainer.querySelector(`.node[data-node-id="${nodeId}"]`); if(el) el.classList.add('selected');
+                    const node=nodes.find(n=>n.id===nodeId); if(node){ node.zIndex=++nodeZCounter; if(el) el.style.zIndex=node.zIndex; }
+                }
+                renderAllEdges(); updateContextMenuForSelection();
+            }
+            function selectEdge(edgeId) {
+                if(selectedEdgeId===edgeId) return;
+                selectedEdgeId=edgeId;
+                if(selectedNodeId){ const el=canvasContainer.querySelector(`.node[data-node-id="${selectedNodeId}"]`); if(el) el.classList.remove('selected'); selectedNodeId=null; }
+                renderAllEdges(); updateContextMenuForSelection();
+            }
+            function clearSelection() {
+                if(selectedNodeId){ const el=canvasContainer.querySelector(`.node[data-node-id="${selectedNodeId}"]`); if(el) el.classList.remove('selected'); selectedNodeId=null; }
+                if(selectedEdgeId){ selectedEdgeId=null; renderAllEdges(); }
+                updateContextMenuForSelection();
+            }
+
+            function updateContextMenuForSelection() {
+                const hasSel = selectedNodeId||selectedEdgeId;
+                const delItem = contextMenu.querySelector('[data-action="delete-selected"]');
+                if(delItem) { delItem.style.opacity=hasSel?'1':'0.4'; delItem.style.pointerEvents=hasSel?'auto':'none'; }
+            }
+
+            function deleteSelected() {
+                if(selectedNodeId) deleteNode(selectedNodeId);
+                else if(selectedEdgeId) deleteEdge(selectedEdgeId);
+            }
+
+            function deleteNode(nodeId) {
+                const node = nodes.find(n=>n.id===nodeId);
+                if(!node) return;
+                const children = nodes.filter(n=>n.parentId===nodeId);
+                children.forEach(c=>deleteNode(c.id));
+                edges = edges.filter(e=>e.sourceNodeId!==nodeId&&e.targetNodeId!==nodeId);
+                nodes = nodes.filter(n=>n.id!==nodeId);
+                if(selectedNodeId===nodeId) selectedNodeId=null;
+                if(selectedEdgeId && !edges.find(e=>e.id===selectedEdgeId)) selectedEdgeId=null;
+                fullRender();
+            }
+
+            function deleteEdge(edgeId) {
+                edges = edges.filter(e=>e.id!==edgeId);
+                if(selectedEdgeId===edgeId) selectedEdgeId=null;
+                renderAllEdges();
+            }
+
+            function addNode(canvasX, canvasY, text='新模块', parentId=null) {
+                const id = generateNodeId();
+                const color = NODE_COLORS[Math.floor(Math.random()*NODE_COLORS.length)];
+                const node = {
+                    id, x:canvasX-100, y:canvasY-45, width:200, height:90, text, color, zIndex:++nodeZCounter, parentId,
+                    ports: [
+                        { id:generatePortId(), side:'top', offset:0.5, note:'' },
+                        { id:generatePortId(), side:'bottom', offset:0.5, note:'' },
+                        { id:generatePortId(), side:'left', offset:0.5, note:'' },
+                        { id:generatePortId(), side:'right', offset:0.5, note:'' }
+                    ]
+                };
+                nodes.push(node);
+                const el = createNodeElement(node); canvasContainer.appendChild(el);
+                selectNode(id);
+                setTimeout(()=>{ const nel=canvasContainer.querySelector(`.node[data-node-id="${id}"]`); if(nel){ const td=nel.querySelector('.node-text'); if(td) startInlineEdit(node,td,nel); } },150);
+                return node;
+            }
+
+            function addEdge(sourceNodeId, sourcePortId, targetNodeId, targetPortId) {
+                if(sourceNodeId===targetNodeId) return null;
+                const exists = edges.some(e=>e.sourcePortId===sourcePortId && e.targetPortId===targetPortId);
+                if(exists) return null;
+                const edge = { id:generateEdgeId(), sourceNodeId, sourcePortId, targetNodeId, targetPortId };
+                edges.push(edge);
+                renderAllEdges();
+                selectEdge(edge.id);
+                return edge;
+            }
+
+            function moveNodeWithChildren(nodeId, dx, dy, visited=new Set()) {
+                if(visited.has(nodeId)) return;
+                visited.add(nodeId);
+                const node = nodes.find(n=>n.id===nodeId);
+                if(!node) return;
+                node.x += dx; node.y += dy;
+                updateSingleNodeDOM(node);
+                const children = nodes.filter(n=>n.parentId===nodeId);
+                children.forEach(c=>moveNodeWithChildren(c.id, dx, dy, visited));
+            }
+
+            function onNodeMouseDown(e, nodeId) {
+                if(e.button!==0||e.target.classList.contains('port')||e.target.classList.contains('resize-handle')||e.target.tagName==='TEXTAREA') return;
+                e.stopPropagation(); e.preventDefault();
+                selectNode(nodeId);
+                interactionState='dragging-node';
+                const cp = screenToCanvas(e.clientX,e.clientY);
+                const node = nodes.find(n=>n.id===nodeId);
+                dragData = { nodeId, offsetX:cp.x-node.x, offsetY:cp.y-node.y, startX:node.x, startY:node.y };
+                node.zIndex = ++nodeZCounter;
+                const el = canvasContainer.querySelector(`.node[data-node-id="${nodeId}"]`); if(el){ el.classList.add('dragging'); el.style.zIndex=node.zIndex; }
+                viewport.classList.add('grabbing');
+            }
+
+            function onPortMouseDown(e, nodeId, portId) {
+                e.stopPropagation(); e.preventDefault();
+                if(e.button!==0) return;
+                interactionState='connecting';
+                connectData = { sourceNodeId:nodeId, sourcePortId:portId };
+                viewport.classList.add('connecting');
+                mousePos = { x:e.clientX, y:e.clientY };
+                renderTempEdge();
+            }
+
+            function onEdgeMouseDown(e, edgeId) { e.stopPropagation(); e.preventDefault(); if(e.button===0) selectEdge(edgeId); }
+            function onEdgeContextMenu(e, edgeId) { e.stopPropagation(); e.preventDefault(); selectEdge(edgeId); showContextMenu(e.clientX,e.clientY); }
+            function onNodeContextMenu(e, nodeId) { e.stopPropagation(); e.preventDefault(); selectNode(nodeId); showContextMenu(e.clientX,e.clientY); }
+            function onPortContextMenu(e, nodeId, portId) {
+                e.stopPropagation(); e.preventDefault();
+                selectNode(nodeId);
+                portContextMenu.dataset.nodeId = nodeId;
+                portContextMenu.dataset.portId = portId;
+                portContextMenu.style.display = 'block';
+                portContextMenu.style.left = e.clientX+'px';
+                portContextMenu.style.top = e.clientY+'px';
+            }
+
+            function startResize(e, nodeId) {
+                e.stopPropagation(); e.preventDefault();
+                const node = nodes.find(n=>n.id===nodeId);
+                if(!node) return;
+                interactionState = 'resizing';
+                resizeData = { nodeId, startX:e.clientX, startY:e.clientY, startW:node.width, startH:node.height, startNodeX:node.x, startNodeY:node.y };
+                viewport.classList.add('grabbing');
+                document.addEventListener('mousemove', onResizeMove);
+                document.addEventListener('mouseup', onResizeEnd);
+            }
+
+            function onResizeMove(e) {
+                if(!resizeData) return;
+                const node = nodes.find(n=>n.id===resizeData.nodeId);
+                if(!node) return;
+                const dx = (e.clientX - resizeData.startX) / viewTransform.scale;
+                const dy = (e.clientY - resizeData.startY) / viewTransform.scale;
+                node.width = Math.max(120, resizeData.startW + dx);
+                node.height = Math.max(70, resizeData.startH + dy);
+                updateSingleNodeDOM(node);
+                refreshEdgesForNode(node.id);
+            }
+
+            function onResizeEnd() {
+                resizeData = null;
+                interactionState = 'idle';
+                viewport.classList.remove('grabbing');
+                document.removeEventListener('mousemove', onResizeMove);
+                document.removeEventListener('mouseup', onResizeEnd);
+            }
+
+            function onViewportMouseDown(e) {
+                if(e.button===1||(e.button===0&&(e.target===viewport||e.target===canvasContainer||e.target.id==='edges-svg'||e.target.id==='edges-group'||e.target.id==='temp-edge-group'||e.target.tagName==='svg'))) {
+                    clearSelection();
+                    interactionState='panning';
+                    panStart={x:e.clientX,y:e.clientY,tx:viewTransform.tx,ty:viewTransform.ty};
+                    viewport.classList.add('grabbing');
+                }
+            }
+
+            function onGlobalMouseMove(e) {
+                mousePos = { x:e.clientX, y:e.clientY };
+                if(interactionState==='panning'&&panStart) {
+                    viewTransform.tx = panStart.tx + (e.clientX-panStart.x);
+                    viewTransform.ty = panStart.ty + (e.clientY-panStart.y);
+                    applyViewTransform();
+                }
+                if(interactionState==='dragging-node'&&dragData) {
+                    const cp = screenToCanvas(e.clientX,e.clientY);
+                    const node = nodes.find(n=>n.id===dragData.nodeId);
+                    if(node) {
+                        const dx = cp.x - dragData.offsetX - node.x;
+                        const dy = cp.y - dragData.offsetY - node.y;
+                        moveNodeWithChildren(node.id, dx, dy);
+                        refreshEdgesForNode(node.id);
+                        dragData.offsetX = cp.x - node.x;
+                        dragData.offsetY = cp.y - node.y;
+                    }
+                }
+                if(interactionState==='connecting'&&connectData) renderTempEdge();
+            }
+
+            function onGlobalMouseUp(e) {
+                if(interactionState==='connecting'&&connectData) {
+                    const targetEl = document.elementFromPoint(e.clientX,e.clientY);
+                    if(targetEl&&targetEl.classList.contains('port')) {
+                        const targetNodeId = targetEl.dataset.nodeId;
+                        const targetPortId = targetEl.dataset.portId;
+                        if(targetNodeId!==connectData.sourceNodeId) addEdge(connectData.sourceNodeId, connectData.sourcePortId, targetNodeId, targetPortId);
+                    }
+                    connectData=null; tempEdgeGroup.innerHTML=''; viewport.classList.remove('connecting'); interactionState='idle';
+                }
+                if(interactionState==='dragging-node'&&dragData) {
+                    const el = canvasContainer.querySelector(`.node[data-node-id="${dragData.nodeId}"]`); if(el) el.classList.remove('dragging');
+                    dragData=null; viewport.classList.remove('grabbing'); interactionState='idle';
+                    if(selectedNodeId) refreshEdgesForNode(selectedNodeId);
+                }
+                if(interactionState==='panning') { panStart=null; viewport.classList.remove('grabbing'); interactionState='idle'; }
+                if(interactionState!=='idle') { viewport.classList.remove('grabbing','connecting'); interactionState='idle'; }
+            }
+
+            function onWheel(e) {
+                e.preventDefault();
+                const rect = viewport.getBoundingClientRect();
+                const mx = e.clientX-rect.left, my = e.clientY-rect.top;
+                const oldS = viewTransform.scale;
+                const newS = clamp(e.deltaY<0 ? oldS*1.08 : oldS/1.08, 0.08, 5);
+                const cx = (mx-viewTransform.tx)/oldS, cy = (my-viewTransform.ty)/oldS;
+                viewTransform.tx = mx - cx*newS; viewTransform.ty = my - cy*newS;
+                viewTransform.scale = newS;
+                applyViewTransform();
+                if(interactionState==='connecting') renderTempEdge();
+            }
+
+            function onKeyDown(e) {
+                if(e.target.tagName==='TEXTAREA'||e.target.contentEditable==='true') return;
+                if(e.key==='Delete'||e.key==='Backspace') { e.preventDefault(); deleteSelected(); }
+                if(e.key==='Escape') { e.preventDefault(); clearSelection(); if(interactionState==='connecting'){ connectData=null; tempEdgeGroup.innerHTML=''; viewport.classList.remove('connecting'); interactionState='idle'; } }
+                if(e.key==='f'&&!e.ctrlKey) { e.preventDefault(); fitView(); }
+                if(e.ctrlKey&&e.key==='c') { e.preventDefault(); copySelectedNode(); }
+                if(e.ctrlKey&&e.key==='v') { e.preventDefault(); pasteNode(); }
+            }
+
+            function copySelectedNode() {
+                if(!selectedNodeId) return;
+                const node = nodes.find(n=>n.id===selectedNodeId);
+                if(!node) return;
+                clipboard = {
+                    text: node.text, color: node.color, width: node.width, height: node.height,
+                    ports: node.ports.map(p=>({ side:p.side, offset:p.offset, note:p.note }))
+                };
+            }
+
+            function pasteNode() {
+                if(!clipboard) return;
+                const cp = screenToCanvas(mousePos.x, mousePos.y);
+                const id = generateNodeId();
+                const node = {
+                    id, x:cp.x-100, y:cp.y-45, width:clipboard.width, height:clipboard.height,
+                    text:clipboard.text, color:clipboard.color, zIndex:++nodeZCounter, parentId:null,
+                    ports: clipboard.ports.map(p=>({ id:generatePortId(), side:p.side, offset:p.offset, note:p.note }))
+                };
+                nodes.push(node);
+                const el = createNodeElement(node); canvasContainer.appendChild(el);
+                selectNode(id);
+            }
+
+            function onViewportDblClick(e) {
+                if(e.target===viewport||e.target===canvasContainer||e.target.id==='edges-svg'||e.target.id==='edges-group') {
+                    const cp = screenToCanvas(e.clientX,e.clientY); addNode(cp.x,cp.y);
+                }
+            }
+
+            function onViewportContextMenu(e) {
+                e.preventDefault();
+                if(e.target===viewport||e.target===canvasContainer||e.target.id==='edges-svg') { clearSelection(); showContextMenu(e.clientX,e.clientY); }
+            }
+
+            function showContextMenu(x,y) {
+                contextMenu.style.display='block'; contextMenu.style.left=x+'px'; contextMenu.style.top=y+'px';
+                const mr = contextMenu.getBoundingClientRect();
+                if(mr.right>window.innerWidth-10) contextMenu.style.left=(x-mr.width)+'px';
+                if(mr.bottom>window.innerHeight-10) contextMenu.style.top=(y-mr.height)+'px';
+                updateContextMenuForSelection();
+            }
+
+            contextMenu.addEventListener('click',(e)=>{
+                const action = e.target.dataset.action; if(!action) return;
+                hideAllMenus();
+                const cp = screenToCanvas(parseInt(contextMenu.style.left), parseInt(contextMenu.style.top));
+                if(action==='add-node') addNode(cp.x,cp.y);
+                else if(action==='delete-selected') deleteSelected();
+                else if(action==='fit-view') fitView();
+              else if (action.startsWith('add-port-') && selectedNodeId) {
+    const side = action.replace('add-port-', '');
+    const node = nodes.find(n => n.id === selectedNodeId);
+    if (node) {
+        // 1. 添加新端口（临时偏移，稍后会被重新分配）
+        node.ports.push({ id: generatePortId(), side, offset: 0.5, note: '' });
+        
+        // 2. 取出同侧所有端口，按当前 offset 排序（维持相对顺序）
+        const sidePorts = node.ports
+            .filter(p => p.side === side)
+            .sort((a, b) => a.offset - b.offset);
+        
+        // 3. 均匀重新分配每个端口的 offset
+        sidePorts.forEach((p, i) => {
+            p.offset = (i + 1) / (sidePorts.length + 1);
+        });
+        
+        // 4. 完全重绘
+        fullRender();
+        if (selectedNodeId) {
+            const el = canvasContainer.querySelector(`.node[data-node-id="${selectedNodeId}"]`);
+            if (el) el.classList.add('selected');
+        }
+    }
+}
+                else if (action === 'create-child' && selectedNodeId) {
+    const parentNode = nodes.find(n => n.id === selectedNodeId);
+    if (parentNode) {
+        const childNode = addNode(parentNode.x + 40, parentNode.y + 60, '子模块', parentNode.id);
+        // 强制子节点在父节点之上
+        childNode.zIndex = Math.max(childNode.zIndex, parentNode.zIndex + 1);
+        if (childNode.zIndex > nodeZCounter) nodeZCounter = childNode.zIndex;
+        // 同步更新 DOM 中的层级显示
+        const childEl = canvasContainer.querySelector(`.node[data-node-id="${childNode.id}"]`);
+        if (childEl) childEl.style.zIndex = childNode.zIndex;
+    }
+}
+                else if(action==='detach-parent' && selectedNodeId) {
+                    const node = nodes.find(n=>n.id===selectedNodeId);
+                    if(node&&node.parentId) { node.parentId=null; updateSingleNodeDOM(node); }
+                }
+            });
+
+            portContextMenu.addEventListener('click',(e)=>{
+                const action = e.target.dataset.action;
+                const nodeId = portContextMenu.dataset.nodeId;
+                const portId = portContextMenu.dataset.portId;
+                hideAllMenus();
+                if(!nodeId||!portId) return;
+                const node = nodes.find(n=>n.id===nodeId);
+                if(!node) return;
+                const port = node.ports.find(p=>p.id===portId);
+                if(!port) return;
+                if(action==='edit-port-note') {
+                    const note = prompt('端口备注', port.note||'');
+                    if(note!==null) { port.note = note; updateSingleNodeDOM(node); }
+                }
+                else // 删除端口后
+if (action === 'delete-port') {
+    if (node.ports.length <= 1) return;
+    edges = edges.filter(e => e.sourcePortId !== portId && e.targetPortId !== portId);
+    const deletedPort = node.ports.find(p => p.id === portId);
+    const side = deletedPort ? deletedPort.side : null;
+    node.ports = node.ports.filter(p => p.id !== portId);
+    
+    // 重新均匀分配同侧端口
+    if (side) {
+        const sidePorts = node.ports.filter(p => p.side === side);
+        sidePorts.forEach((p, i) => { p.offset = (i + 1) / (sidePorts.length + 1); });
+    }
+    
+    // ✅ 完全重绘
+    fullRender();
+    if (selectedNodeId) {
+        const el = canvasContainer.querySelector(`.node[data-node-id="${selectedNodeId}"]`);
+        if (el) el.classList.add('selected');
+    }
+}
+            });
+
+            function hideAllMenus() { contextMenu.style.display='none'; portContextMenu.style.display='none'; }
+            document.addEventListener('click',(e)=>{ if(!contextMenu.contains(e.target)&&!portContextMenu.contains(e.target)) hideAllMenus(); });
+
+            function fitView() {
+                if(nodes.length===0){ viewTransform.tx=0; viewTransform.ty=0; viewTransform.scale=1; applyViewTransform(); return; }
+                let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+                nodes.forEach(n=>{ minX=Math.min(minX,n.x); minY=Math.min(minY,n.y); maxX=Math.max(maxX,n.x+n.width); maxY=Math.max(maxY,n.y+n.height); });
+                const pad=120, tw=maxX-minX+pad*2, th=maxY-minY+pad*2;
+                const s = clamp(Math.min(viewport.clientWidth/tw, viewport.clientHeight/th),0.1,3);
+                viewTransform.scale=s;
+                viewTransform.tx = viewport.clientWidth/2 - (minX+maxX)/2*s;
+                viewTransform.ty = viewport.clientHeight/2 - (minY+maxY)/2*s;
+                applyViewTransform();
+            }
+
+            // ========== 导出 / 导入 ==========
+            function exportCanvas() {
+                const data = {
+                    version: 1,
+                    nodes: nodes,
+                    edges: edges,
+                    viewTransform: viewTransform,
+                    counters: {
+                        nodeIdCounter, edgeIdCounter, portIdCounter, nodeZCounter
+                    }
+                };
+                const json = JSON.stringify(data, null, 2);
+                const blob = new Blob([json], {type: 'application/json'});
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `hardware-architecture-${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.json`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            }
+
+            function importCanvas(file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    try {
+                        const data = JSON.parse(e.target.result);
+                        if (!data.nodes || !data.edges || !data.viewTransform) {
+                            alert('无效的架构文件');
+                            return;
+                        }
+                        if (!confirm('导入将替换当前画布内容，确定继续吗？')) return;
+                        
+                        // 清空当前
+                        clearCanvas();
+                        
+                        // 恢复数据
+                        nodes = data.nodes;
+                        edges = data.edges;
+                        viewTransform = data.viewTransform;
+                        
+                        // 恢复计数器，避免ID冲突
+                        if (data.counters) {
+                            nodeIdCounter = data.counters.nodeIdCounter || 0;
+                            edgeIdCounter = data.counters.edgeIdCounter || 0;
+                            portIdCounter = data.counters.portIdCounter || 0;
+                            nodeZCounter = data.counters.nodeZCounter || 10;
+                        } else {
+                            const maxNodeId = nodes.reduce((max, n) => Math.max(max, parseInt(n.id.split('-')[1]) || 0), 0);
+                            nodeIdCounter = Math.max(nodeIdCounter, maxNodeId);
+                            const maxEdgeId = edges.reduce((max, e) => Math.max(max, parseInt(e.id.split('-')[1]) || 0), 0);
+                            edgeIdCounter = Math.max(edgeIdCounter, maxEdgeId);
+                            const maxPortId = nodes.reduce((max, n) => {
+                                return n.ports.reduce((m, p) => Math.max(m, parseInt(p.id.split('-')[1]) || 0), max);
+                            }, 0);
+                            portIdCounter = Math.max(portIdCounter, maxPortId);
+                            nodeZCounter = Math.max(nodeZCounter, ...nodes.map(n=>n.zIndex || 10)) + 1;
+                        }
+                        
+                        selectedNodeId = null;
+                        selectedEdgeId = null;
+                        fullRender();
+                        applyViewTransform();
+                    } catch (err) {
+                        alert('导入失败：文件格式错误');
+                        console.error(err);
+                    }
+                };
+                reader.readAsText(file);
+            }
+
+            function clearCanvas() {
+                canvasContainer.querySelectorAll('.node').forEach(el => el.remove());
+                nodes = [];
+                edges = [];
+                selectedNodeId = null;
+                selectedEdgeId = null;
+                edgesGroup.innerHTML = '';
+                tempEdgeGroup.innerHTML = '';
+            }
+
+            // 绑定导出导入按钮
+            document.getElementById('btn-export').addEventListener('click', exportCanvas);
+            document.getElementById('btn-import').addEventListener('click', () => importFileInput.click());
+            importFileInput.addEventListener('change', (e) => {
+                if (e.target.files.length > 0) {
+                    importCanvas(e.target.files[0]);
+                    e.target.value = ''; // 允许重复选择同一文件
+                }
+            });
+
+            // 全局事件
+            viewport.addEventListener('mousedown',onViewportMouseDown);
+            viewport.addEventListener('dblclick',onViewportDblClick);
+            viewport.addEventListener('contextmenu',onViewportContextMenu);
+            viewport.addEventListener('wheel',onWheel,{passive:false});
+            document.addEventListener('mousemove',onGlobalMouseMove);
+            document.addEventListener('mouseup',onGlobalMouseUp);
+            document.addEventListener('keydown',onKeyDown);
+            window.addEventListener('resize',()=>applyViewTransform());
+
+            // 工具栏其他按钮
+            document.getElementById('btn-add-node').addEventListener('click',()=>{ const vw=viewport.clientWidth,vh=viewport.clientHeight; const cp=screenToCanvas(vw/2+Math.random()*200-100,vh/2+Math.random()*200-100); addNode(cp.x,cp.y); });
+            document.getElementById('btn-delete').addEventListener('click',deleteSelected);
+            document.getElementById('btn-fit').addEventListener('click',fitView);
+            document.getElementById('btn-reset-zoom').addEventListener('click',()=>{ viewTransform.scale=1; viewTransform.tx=0; viewTransform.ty=0; applyViewTransform(); if(nodes.length) fitView(); });
+
+            // 初始化示例架构
+            (function init() {
+                const cpu = addNode(300,200,'CPU\n中央处理器'); cpu.color='#5b8def';
+                const mem = addNode(600,150,'DDR4 内存\n8GB'); mem.color='#6ecfa8';
+                const flash = addNode(600,300,'Flash 存储\n256MB'); flash.color='#6ecfa8';
+                const bus = addNode(900,220,'总线控制器\nAHB/APB Bridge'); bus.color='#f0a855';
+                const uart = addNode(1150,100,'UART 串口\n×2'); uart.color='#a07cd8';
+                const gpio = addNode(1150,220,'GPIO 控制器\n32引脚'); gpio.color='#a07cd8';
+                const spi = addNode(1150,340,'SPI 接口\nMaster'); spi.color='#a07cd8';
+                addEdge(cpu.id, cpu.ports[3].id, mem.id, mem.ports[2].id);
+                addEdge(cpu.id, cpu.ports[3].id, flash.id, flash.ports[2].id);
+                addEdge(cpu.id, cpu.ports[1].id, bus.id, bus.ports[2].id);
+                addEdge(bus.id, bus.ports[3].id, uart.id, uart.ports[2].id);
+                addEdge(bus.id, bus.ports[3].id, gpio.id, gpio.ports[2].id);
+                addEdge(bus.id, bus.ports[1].id, spi.id, spi.ports[2].id);
+                setTimeout(fitView,120);
+            })();
+        })();
+    </script>
+</body>
+</html>
